@@ -1,6 +1,13 @@
 package com.example.data
 
-import com.example.model.QuestionCategory
+enum class QuestionCategory(val arabicLabel: String) {
+    COMPLETE_AYAH("أكمل الآية"),
+    WHICH_SURAH("في أي سورة وردت؟"),
+    SURAH_INFO("معلومات السور"),
+    SURAH_ORDER("ترتيب المصحف"),
+    OPENING_WORDS("مفتتح السورة"),
+    MEANINGS_THEMES("معاني ومقاصد")
+}
 
 data class CuratedQuestionSeed(
     val id: String,

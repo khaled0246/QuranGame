@@ -7,17 +7,18 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.data.QuizGenerator
+import com.example.model.QuizDomain
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 private val Context.userPrefsDataStore: DataStore<Preferences> by preferencesDataStore(name = "quran_duel_prefs")
 
 data class UserSettings(
-    val playerName: String = "المتسابق",
+    val playerName: String = "اللاعب الأول",
+    val playerTwoDefaultName: String = "اللاعب الثاني",
     val soundEnabled: Boolean = true,
     val vibrationEnabled: Boolean = true,
-    val darkThemeEnabled: Boolean = false,
+    val darkThemeEnabled: Boolean = true,
     val unlockAllStages: Boolean = false
 )
 
@@ -27,99 +28,78 @@ class QuizRepository(
 ) {
     private object PrefKeys {
         val PLAYER_NAME = stringPreferencesKey("player_name")
+        val PLAYER_TWO_NAME = stringPreferencesKey("player_two_name")
         val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
         val VIBRATION_ENABLED = booleanPreferencesKey("vibration_enabled")
         val DARK_THEME = booleanPreferencesKey("dark_theme")
-        val UNLOCK_ALL = booleanPreferencesKey("unlock_all")
+        val UNLOCK_ALL_STAGES = booleanPreferencesKey("unlock_all_stages")
     }
 
-    val stageProgressFlow: Flow<List<StageProgressEntity>> = dao.observeAllStageProgress()
+    val domainStatsFlow: Flow<List<DomainStatsEntity>> = dao.observeAllDomainStats()
+    val stageProgressFlow: Flow<List<DomainStageProgressEntity>> = dao.observeAllStageProgress()
     val matchHistoryFlow: Flow<List<MatchHistoryEntity>> = dao.observeMatchHistory()
 
     val userSettingsFlow: Flow<UserSettings> = context.userPrefsDataStore.data.map { prefs ->
         UserSettings(
-            playerName = prefs[PrefKeys.PLAYER_NAME] ?: "المتسابق",
+            playerName = prefs[PrefKeys.PLAYER_NAME] ?: "اللاعب الأول",
+            playerTwoDefaultName = prefs[PrefKeys.PLAYER_TWO_NAME] ?: "اللاعب الثاني",
             soundEnabled = prefs[PrefKeys.SOUND_ENABLED] ?: true,
             vibrationEnabled = prefs[PrefKeys.VIBRATION_ENABLED] ?: true,
-            darkThemeEnabled = prefs[PrefKeys.DARK_THEME] ?: false,
-            unlockAllStages = prefs[PrefKeys.UNLOCK_ALL] ?: false
+            darkThemeEnabled = prefs[PrefKeys.DARK_THEME] ?: true,
+            unlockAllStages = prefs[PrefKeys.UNLOCK_ALL_STAGES] ?: false
         )
     }
 
-    suspend fun ensureInitialStageUnlocked() {
-        val firstKey = "1_1"
-        if (dao.getStageProgress(firstKey) == null) {
-            dao.upsertStageProgress(
-                StageProgressEntity(
-                    stageKey = firstKey,
-                    levelId = 1,
-                    stageNumber = 1,
-                    bestScore = 0,
-                    starsEarned = 0,
-                    isCompleted = false,
-                    isUnlocked = true
-                )
-            )
-        }
-    }
-
-    suspend fun recordSoloStageResult(
-        levelId: Int,
-        stageNumber: Int,
+    suspend fun recordSoloRoundResult(
+        domain: QuizDomain,
+        score: Int,
         correctCount: Int,
         totalQuestions: Int,
-        score: Int
+        maxStreak: Int
     ) {
-        val ratio = if (totalQuestions > 0) correctCount.toFloat() / totalQuestions else 0f
-        val stars = when {
-            ratio >= 0.9f -> 3
-            ratio >= 0.7f -> 2
-            ratio >= 0.5f -> 1
-            else -> 0
-        }
-        val passed = stars >= 1
-        val key = "${levelId}_${stageNumber}"
-        val existing = dao.getStageProgress(key)
-        dao.upsertStageProgress(
-            StageProgressEntity(
-                stageKey = key,
-                levelId = levelId,
-                stageNumber = stageNumber,
+        val existing = dao.getDomainStats(domain.id)
+        dao.upsertDomainStats(
+            DomainStatsEntity(
+                domainId = domain.id,
                 bestScore = maxOf(existing?.bestScore ?: 0, score),
-                starsEarned = maxOf(existing?.starsEarned ?: 0, stars),
-                isCompleted = (existing?.isCompleted == true) || passed,
-                isUnlocked = true
+                totalAnswered = (existing?.totalAnswered ?: 0) + totalQuestions,
+                totalCorrect = (existing?.totalCorrect ?: 0) + correctCount,
+                roundsPlayed = (existing?.roundsPlayed ?: 0) + 1,
+                bestStreak = maxOf(existing?.bestStreak ?: 0, maxStreak),
+                updatedAtMillis = System.currentTimeMillis()
             )
         )
+    }
 
-        if (passed) {
-            val nextLevel: Int
-            val nextStage: Int
-            if (stageNumber < QuizGenerator.STAGES_PER_LEVEL) {
-                nextLevel = levelId
-                nextStage = stageNumber + 1
-            } else if (levelId < QuizGenerator.TOTAL_LEVELS) {
-                nextLevel = levelId + 1
-                nextStage = 1
-            } else {
-                return
-            }
-            val nextKey = "${nextLevel}_${nextStage}"
-            val nextExisting = dao.getStageProgress(nextKey)
-            if (nextExisting == null || !nextExisting.isUnlocked) {
-                dao.upsertStageProgress(
-                    StageProgressEntity(
-                        stageKey = nextKey,
-                        levelId = nextLevel,
-                        stageNumber = nextStage,
-                        bestScore = nextExisting?.bestScore ?: 0,
-                        starsEarned = nextExisting?.starsEarned ?: 0,
-                        isCompleted = nextExisting?.isCompleted ?: false,
-                        isUnlocked = true
-                    )
-                )
-            }
+    suspend fun recordStageResult(
+        domain: QuizDomain,
+        stageNumber: Int,
+        correctCount: Int,
+        totalQuestions: Int
+    ): Int {
+        val pct = if (totalQuestions > 0) (correctCount * 100) / totalQuestions else 0
+        val stars = when {
+            pct >= 90 -> 3
+            pct >= 70 -> 2
+            pct >= 50 -> 1
+            else -> 0
         }
+        val key = "${domain.id}_$stageNumber"
+        val existing = dao.getStageProgress(key)
+        val completed = (existing?.isCompleted == true) || stars >= 1
+        dao.upsertStageProgress(
+            DomainStageProgressEntity(
+                stageKey = key,
+                domainId = domain.id,
+                stageNumber = stageNumber,
+                starsEarned = maxOf(existing?.starsEarned ?: 0, stars),
+                bestCorrect = maxOf(existing?.bestCorrect ?: 0, correctCount),
+                totalQuestions = totalQuestions,
+                isCompleted = completed,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+        )
+        return stars
     }
 
     suspend fun saveMatchHistory(match: MatchHistoryEntity) {
@@ -131,8 +111,13 @@ class QuizRepository(
     }
 
     suspend fun updatePlayerName(name: String) {
-        val clean = name.trim().ifEmpty { "المتسابق" }
+        val clean = name.trim().ifEmpty { "اللاعب الأول" }
         context.userPrefsDataStore.edit { it[PrefKeys.PLAYER_NAME] = clean }
+    }
+
+    suspend fun updatePlayerTwoName(name: String) {
+        val clean = name.trim().ifEmpty { "اللاعب الثاني" }
+        context.userPrefsDataStore.edit { it[PrefKeys.PLAYER_TWO_NAME] = clean }
     }
 
     suspend fun setSoundEnabled(enabled: Boolean) {
@@ -148,6 +133,6 @@ class QuizRepository(
     }
 
     suspend fun setUnlockAllStages(enabled: Boolean) {
-        context.userPrefsDataStore.edit { it[PrefKeys.UNLOCK_ALL] = enabled }
+        context.userPrefsDataStore.edit { it[PrefKeys.UNLOCK_ALL_STAGES] = enabled }
     }
 }

@@ -1,8 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,423 +22,538 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bluetooth
-import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
+import androidx.compose.ui.unit.sp
+import com.example.model.QuizDomain
+import com.example.ui.components.AuroraAnimatedBackground
+import com.example.ui.components.GlowingProgressRing
+import com.example.ui.components.ModernActionButton
+import com.example.ui.components.domainIcon
+import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.ElectricViolet
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.RadiantGold
+import com.example.ui.theme.StarGold
+import com.example.ui.theme.VividCoral
+import com.example.ui.theme.domainGradient
 import com.example.viewmodel.HomeOverviewState
 
 @Composable
 fun HomeScreen(
     state: HomeOverviewState,
-    onOpenLevels: () -> Unit,
-    onOpenBluetoothLobby: () -> Unit,
+    onOpenDomainStages: (QuizDomain) -> Unit,
+    onStartMixedChallenge: () -> Unit,
+    onOpenDuelLobby: () -> Unit,
     onStartQuickLocalDuel: () -> Unit,
-    onOpenEncyclopedia: () -> Unit,
-    modifier: Modifier = Modifier
+    onToggleSound: () -> Unit,
+    onToggleDarkTheme: () -> Unit
 ) {
-    Box(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 640.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            // Hero Banner with custom Islamic arch artwork
-            item {
-                Card(
-                    shape = RoundedCornerShape(28.dp),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+    val overallProgress = if (state.totalStagesAll > 0) {
+        state.totalCompletedStagesAll.toFloat() / state.totalStagesAll
+    } else 0f
+
+    AuroraAnimatedBackground {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .widthIn(max = 700.dp)
+                    .fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Radiant top bar
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "تحدي القرآن",
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(NeonEmerald)
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.WifiOff,
+                                    contentDescription = null,
+                                    tint = RadiantGold,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "${state.totalQuestionsCount} سؤال • ${state.totalStagesAll} مرحلة أوفلاين",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            IconButton(
+                                onClick = onToggleSound,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+                                    .testTag("home_toggle_sound")
+                            ) {
+                                Icon(
+                                    imageVector = if (state.settings.soundEnabled) {
+                                        Icons.AutoMirrored.Filled.VolumeUp
+                                    } else {
+                                        Icons.AutoMirrored.Filled.VolumeOff
+                                    },
+                                    contentDescription = if (state.settings.soundEnabled) "كتم الصوت" else "تفعيل الصوت",
+                                    tint = if (state.settings.soundEnabled) NeonEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = onToggleDarkTheme,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+                                    .testTag("home_toggle_theme")
+                            ) {
+                                Icon(
+                                    imageVector = if (state.settings.darkThemeEnabled) {
+                                        Icons.Filled.LightMode
+                                    } else {
+                                        Icons.Filled.DarkMode
+                                    },
+                                    contentDescription = "تبديل المظهر",
+                                    tint = RadiantGold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Glowing Hero Duel + Overall Progress Card
+                item {
+                    val heroShape = RoundedCornerShape(28.dp)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(210.dp)
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_hero_quran),
-                            contentDescription = "تحدي القرآن الكريم",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            Color(0x3308291F),
-                                            Color(0xCC06281E)
-                                        )
-                                    )
+                            .clip(heroShape)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        Color(0xFF1E3A8A),
+                                        Color(0xFF6D28D9),
+                                        Color(0xFF0F766E)
+                                    ),
+                                    start = Offset.Zero,
+                                    end = Offset(1100f, 520f)
                                 )
-                        )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
+                            )
+                            .border(
+                                width = 1.6.dp,
+                                brush = Brush.linearGradient(
+                                    listOf(
+                                        NeonEmerald.copy(alpha = 0.75f),
+                                        RadiantGold.copy(alpha = 0.65f),
+                                        ElectricCyan.copy(alpha = 0.75f)
+                                    )
+                                ),
+                                shape = heroShape
+                            )
+                            .padding(18.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = Color(0x33FFFFFF)
-                                ) {
-                                    Text(
-                                        text = "أهلاً بك، ${state.settings.playerName}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                    )
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.secondary
-                                ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Star,
-                                            contentDescription = "النجوم",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = "${state.totalStars} / ${state.maxStars}",
-                                            style = MaterialTheme.typography.labelMedium,
+                                            text = "ساحة التحدي الثنائي",
+                                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                             color = Color.White
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(
+                                                    Brush.horizontalGradient(listOf(RadiantGold, VividCoral))
+                                                )
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "+1 / -1",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "اضغط الزر أولاً لتُقفل الإجابة عند الخصم، والخطأ يخصم نقطة مع فرصة 5 ثوانٍ للثاني!",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                        color = Color.White.copy(alpha = 0.9f)
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Star, contentDescription = null, tint = StarGold, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = "${state.totalEarnedStarsAll} نجمة • ${state.totalCompletedStagesAll}/${state.totalStagesAll} مرحلة",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = StarGold
                                         )
                                     }
                                 }
+
+                                GlowingProgressRing(
+                                    progress = overallProgress,
+                                    startColor = NeonEmerald,
+                                    endColor = RadiantGold,
+                                    centerLabel = "${(overallProgress * 100).toInt()}%",
+                                    centerSubLabel = "إنجازك",
+                                    size = 76.dp,
+                                    strokeWidth = 7.dp
+                                )
                             }
 
-                            Column {
-                                Text(
-                                    text = "تحدي القرآن الكريم",
-                                    style = MaterialTheme.typography.displaySmall,
-                                    color = Color.White
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                ModernActionButton(
+                                    text = "بلوتوث",
+                                    leadingIcon = Icons.Filled.Bluetooth,
+                                    containerColor = Color(0xFF0EA5E9),
+                                    endColor = Color(0xFF6366F1),
+                                    glowColor = ElectricCyan,
+                                    height = 50.dp,
+                                    testTag = "home_bluetooth_button",
+                                    onClick = onOpenDuelLobby,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                Text(
-                                    text = "١٢ مستوى • ١٠ مراحل لكل مستوى • ١٠ أسئلة لكل مرحلة",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Color(0xFFE7EFEA)
+                                ModernActionButton(
+                                    text = "نفس الجهاز",
+                                    leadingIcon = Icons.Filled.Groups,
+                                    containerColor = Color(0xFFF59E0B),
+                                    endColor = Color(0xFFFF3E7F),
+                                    glowColor = VividCoral,
+                                    height = 50.dp,
+                                    testTag = "home_local_duel_button",
+                                    onClick = onStartQuickLocalDuel,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
                     }
                 }
-            }
 
-            // Campaign Progress Card
-            item {
-                val progressFraction = if (state.totalStagesCount > 0) {
-                    state.completedStagesCount.toFloat() / state.totalStagesCount
-                } else 0f
-
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                // Radiant ALL_MIXED Quick Challenge Banner
+                item {
+                    val mixedGrad = domainGradient(QuizDomain.ALL_MIXED)
+                    val mixedCount = state.domainCounts[QuizDomain.ALL_MIXED] ?: state.totalQuestionsCount
+                    val shape = RoundedCornerShape(24.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(mixedGrad.start.copy(alpha = 0.28f), mixedGrad.end.copy(alpha = 0.22f))
+                                )
+                            )
+                            .border(
+                                width = 1.6.dp,
+                                brush = Brush.linearGradient(listOf(mixedGrad.start, mixedGrad.end)),
+                                shape = shape
+                            )
+                            .clickable(
+                                interactionSource = null,
+                                indication = ripple(color = mixedGrad.start),
+                                onClick = onStartMixedChallenge
+                            )
+                            .testTag("domain_card_mixed")
+                            .padding(16.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Filled.EmojiEvents,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "تقدّمك في المستويات",
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                            }
-                            Text(
-                                text = "${state.completedStagesCount} / ${state.totalStagesCount} مرحلة",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        LinearProgressIndicator(
-                            progress = { progressFraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                            strokeCap = StrokeCap.Round
-                        )
-                    }
-                }
-            }
-
-            // Primary Feature: Bluetooth 2-Player Buzzer Duel
-            item {
-                Card(
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer
-                    ),
-                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("card_bluetooth_duel")
-                        .clickable { onOpenBluetoothLobby() }
-                ) {
-                    Column {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(116.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.img_duel_arena),
-                                contentDescription = "تحدي البلوتوث بين لاعبين",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
                             Box(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color(0x55000000))
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(12.dp)
+                                    .size(54.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Brush.linearGradient(listOf(mixedGrad.start, mixedGrad.end))),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Bluetooth,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "مباشر عبر البلوتوث",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White
-                                    )
-                                }
+                                Icon(
+                                    imageVector = domainIcon(QuizDomain.ALL_MIXED),
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(30.dp)
+                                )
                             }
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "منافسة ثنائية بالبلوتوث",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    text = "التحدي الشامل السريع",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "زر الأسبقية يظهر عندكما معاً — الأسرع بالضغط يرى الاختيارات ويجيب أولاً!",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                    text = "أسئلة عشوائية متدرجة من بنك $mixedCount سؤال",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Button(
-                                onClick = onOpenBluetoothLobby,
+                            Box(
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("home_bluetooth_button"),
-                                shape = RoundedCornerShape(14.dp)
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(listOf(mixedGrad.start, mixedGrad.end))),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text("ابدأ التحدي")
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = "ابدأ",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     }
                 }
-            }
 
-            // Secondary Game Modes Row
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    ModeQuickCard(
-                        title = "رحلة المستويات",
-                        subtitle = "12 مستوى • 120 مرحلة",
-                        icon = Icons.Filled.PlayArrow,
-                        accentColor = MaterialTheme.colorScheme.primary,
-                        tag = "home_levels_button",
-                        onClick = onOpenLevels,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ModeQuickCard(
-                        title = "تحدي على جهاز واحد",
-                        subtitle = "زرّان للأسبقية وجهاً لوجه",
-                        icon = Icons.Filled.Groups,
-                        accentColor = MaterialTheme.colorScheme.tertiary,
-                        tag = "home_local_duel_button",
-                        onClick = onStartQuickLocalDuel,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            // Encyclopedia Preview Card
-            item {
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("home_encyclopedia_card")
-                        .clickable { onOpenEncyclopedia() }
-                ) {
+                // Section header
+                item {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(50.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(MaterialTheme.colorScheme.secondaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.AutoStories,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "موسوعة السور الـ 114",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "استكشف ترتيب السور، عدد الآيات، المكي والمدني قبل التحدي",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "فتح الموسوعة",
-                            tint = MaterialTheme.colorScheme.primary
+                        Text(
+                            text = "الأقسام والمراحل (${QuizDomain.coreDomains.size})",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onBackground
                         )
+                        Surface(
+                            shape = CircleShape,
+                            color = ElectricViolet.copy(alpha = 0.2f),
+                            border = BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.55f))
+                        ) {
+                            Text(
+                                text = "اضغط لفتح المراحل",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
+
+                // Colorful 2-column grid of all 10 domains showing stage counts & glowing progress
+                val pairs = QuizDomain.coreDomains.chunked(2)
+                items(pairs.size) { rowIndex ->
+                    val pair = pairs[rowIndex]
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        pair.forEach { domain ->
+                            VibrantDomainCard(
+                                domain = domain,
+                                questionCount = state.domainCounts[domain] ?: 0,
+                                totalStages = state.domainStageCounts[domain] ?: 0,
+                                completedStages = state.completedStagesByDomain[domain] ?: 0,
+                                earnedStars = state.earnedStarsByDomain[domain] ?: 0,
+                                onClick = { onOpenDomainStages(domain) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+
+                item { Spacer(modifier = Modifier.height(10.dp)) }
             }
         }
     }
 }
 
 @Composable
-private fun ModeQuickCard(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    accentColor: Color,
-    tag: String,
+private fun VibrantDomainCard(
+    domain: QuizDomain,
+    questionCount: Int,
+    totalStages: Int,
+    completedStages: Int,
+    earnedStars: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    val grad = domainGradient(domain)
+    val progress = if (totalStages > 0) (completedStages.toFloat() / totalStages).coerceIn(0f, 1f) else 0f
+    val shape = RoundedCornerShape(24.dp)
+
+    Box(
         modifier = modifier
-            .testTag(tag)
-            .clickable { onClick() }
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        grad.start.copy(alpha = 0.14f)
+                    )
+                )
+            )
+            .border(
+                width = 1.5.dp,
+                brush = Brush.linearGradient(
+                    listOf(grad.start.copy(alpha = 0.78f), grad.end.copy(alpha = 0.45f))
+                ),
+                shape = shape
+            )
+            .clickable(
+                interactionSource = null,
+                indication = ripple(color = grad.start),
+                onClick = onClick
+            )
+            .testTag("domain_card_${domain.id}")
+            .padding(14.dp)
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp)
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(accentColor.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(26.dp)
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(Brush.linearGradient(listOf(grad.start, grad.end)))
+                        .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(15.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = domainIcon(domain),
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(25.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(grad.start.copy(alpha = 0.2f))
+                        .border(1.dp, grad.start.copy(alpha = 0.45f), CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (totalStages > 0) "$totalStages مرحلة" else "...",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = domain.arabicTitle,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$questionCount سؤال متنوع",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
                 )
             }
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+
+            // Glowing gradient progress bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(7.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress.coerceAtLeast(if (completedStages > 0) 0.06f else 0f))
+                        .height(7.dp)
+                        .clip(CircleShape)
+                        .background(Brush.horizontalGradient(listOf(grad.start, grad.end)))
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "$completedStages/$totalStages",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = grad.start
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Icon(Icons.Filled.Star, contentDescription = null, tint = StarGold, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = "$earnedStars",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
         }
     }
 }

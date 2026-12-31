@@ -1,6 +1,7 @@
 package com.example.bluetooth
 
-import com.example.model.QuestionCategory
+import com.example.model.QuestionDifficulty
+import com.example.model.QuizDomain
 import com.example.model.QuizQuestion
 import org.json.JSONArray
 import org.json.JSONObject
@@ -8,8 +9,7 @@ import org.json.JSONObject
 sealed class DuelPacket {
     data class Hello(val playerName: String) : DuelPacket()
     data class StartMatch(
-        val levelId: Int,
-        val stageNumber: Int,
+        val domainId: String,
         val hostName: String,
         val guestName: String,
         val questions: List<QuizQuestion>
@@ -28,23 +28,37 @@ sealed class DuelPacket {
         val remainingSeconds: Int
     ) : DuelPacket()
 
-    data class StealStart(
+    /**
+     * Sent when the first player answers WRONG or times out:
+     * They lose 1 point immediately, and the opponent gets 5 seconds to press their buzzer!
+     */
+    data class StealBuzzerOpen(
         val questionIndex: Int,
-        val stealerIsHost: Boolean,
-        val wrongOptionIndex: Int
+        val wrongPlayerIsHost: Boolean,
+        val wrongOptionIndex: Int,
+        val hostScore: Int,
+        val guestScore: Int
+    ) : DuelPacket()
+
+    /** Sent by guest if they press the steal buzzer within the 5-second window */
+    data class StealBuzzerPress(val questionIndex: Int) : DuelPacket()
+
+    /** Host confirms steal player pressed in time and unlocks remaining options for them */
+    data class StealAnswerLocked(
+        val questionIndex: Int,
+        val stealerIsHost: Boolean
     ) : DuelPacket()
 
     data class RoundResult(
         val questionIndex: Int,
-        val pointWinnerIsHost: Boolean?, // null if nobody got it
+        val pointWinnerIsHost: Boolean?, // true=host +1, false=guest +1, null=nobody scored
+        val penalizedIsHost: Boolean?,   // optional last player penalized -1
         val selectedOptionIndex: Int,
         val correctIndex: Int,
         val hostScore: Int,
         val guestScore: Int,
-        val hostStreak: Int,
-        val guestStreak: Int,
-        val pointsAwarded: Int,
-        val reference: String
+        val explanation: String,
+        val customMessage: String
     ) : DuelPacket()
 
     data class AdvanceQuestion(val nextIndex: Int) : DuelPacket()
@@ -62,21 +76,20 @@ object BluetoothDuelProtocol {
             }
             is DuelPacket.StartMatch -> {
                 json.put("type", "START_MATCH")
-                json.put("levelId", packet.levelId)
-                json.put("stageNumber", packet.stageNumber)
+                json.put("domainId", packet.domainId)
                 json.put("hostName", packet.hostName)
                 json.put("guestName", packet.guestName)
                 val qArr = JSONArray()
                 packet.questions.forEach { q ->
                     val qObj = JSONObject().apply {
                         put("id", q.id)
-                        put("levelId", q.levelId)
-                        put("category", q.category.name)
+                        put("domainId", q.domain.id)
+                        put("difficulty", q.difficulty.name)
+                        put("cat", q.categoryLabel)
                         put("prompt", q.prompt)
-                        put("verseSnippet", q.verseSnippet ?: "")
+                        put("verse", q.verseSnippet ?: "")
                         put("correctIndex", q.correctIndex)
-                        put("hint", q.hint)
-                        put("reference", q.reference)
+                        put("exp", q.explanation)
                         val opts = JSONArray()
                         q.options.forEach { opts.put(it) }
                         put("options", opts)
@@ -101,11 +114,22 @@ object BluetoothDuelProtocol {
                 json.put("option", packet.optionIndex)
                 json.put("remSec", packet.remainingSeconds)
             }
-            is DuelPacket.StealStart -> {
-                json.put("type", "STEAL_START")
+            is DuelPacket.StealBuzzerOpen -> {
+                json.put("type", "STEAL_BUZZER_OPEN")
+                json.put("qIndex", packet.questionIndex)
+                json.put("wrongIsHost", packet.wrongPlayerIsHost)
+                json.put("wrongOpt", packet.wrongOptionIndex)
+                json.put("hostScore", packet.hostScore)
+                json.put("guestScore", packet.guestScore)
+            }
+            is DuelPacket.StealBuzzerPress -> {
+                json.put("type", "STEAL_BUZZER_PRESS")
+                json.put("qIndex", packet.questionIndex)
+            }
+            is DuelPacket.StealAnswerLocked -> {
+                json.put("type", "STEAL_LOCKED")
                 json.put("qIndex", packet.questionIndex)
                 json.put("stealerIsHost", packet.stealerIsHost)
-                json.put("wrongOpt", packet.wrongOptionIndex)
             }
             is DuelPacket.RoundResult -> {
                 json.put("type", "ROUND_RESULT")
@@ -115,14 +139,17 @@ object BluetoothDuelProtocol {
                     false -> "GUEST"
                     null -> "NONE"
                 })
+                json.put("penalized", when (packet.penalizedIsHost) {
+                    true -> "HOST"
+                    false -> "GUEST"
+                    null -> "NONE"
+                })
                 json.put("selected", packet.selectedOptionIndex)
                 json.put("correct", packet.correctIndex)
                 json.put("hostScore", packet.hostScore)
                 json.put("guestScore", packet.guestScore)
-                json.put("hostStreak", packet.hostStreak)
-                json.put("guestStreak", packet.guestStreak)
-                json.put("pts", packet.pointsAwarded)
-                json.put("ref", packet.reference)
+                json.put("exp", packet.explanation)
+                json.put("msg", packet.customMessage)
             }
             is DuelPacket.AdvanceQuestion -> {
                 json.put("type", "ADVANCE")
@@ -156,28 +183,28 @@ object BluetoothDuelProtocol {
                                     add(optsArr.getString(j))
                                 }
                             }
-                            val catName = obj.optString("category", QuestionCategory.SURAH_INFO.name)
-                            val cat = QuestionCategory.entries.find { it.name == catName }
-                                ?: QuestionCategory.SURAH_INFO
-                            val verse = obj.optString("verseSnippet", "").ifEmpty { null }
+                            val domain = QuizDomain.fromId(obj.optString("domainId", "quran"))
+                            val diffName = obj.optString("difficulty", QuestionDifficulty.EASY.name)
+                            val diff = QuestionDifficulty.entries.find { it.name == diffName }
+                                ?: QuestionDifficulty.EASY
+                            val verse = obj.optString("verse", "").ifEmpty { null }
                             add(
                                 QuizQuestion(
                                     id = obj.getString("id"),
-                                    levelId = obj.getInt("levelId"),
-                                    category = cat,
+                                    domain = domain,
+                                    difficulty = diff,
+                                    categoryLabel = obj.optString("cat", domain.shortTitle),
                                     prompt = obj.getString("prompt"),
                                     verseSnippet = verse,
                                     options = opts,
                                     correctIndex = obj.getInt("correctIndex"),
-                                    hint = obj.optString("hint", ""),
-                                    reference = obj.optString("reference", "")
+                                    explanation = obj.optString("exp", "")
                                 )
                             )
                         }
                     }
                     DuelPacket.StartMatch(
-                        levelId = json.getInt("levelId"),
-                        stageNumber = json.getInt("stageNumber"),
+                        domainId = json.optString("domainId", "mixed"),
                         hostName = json.getString("hostName"),
                         guestName = json.getString("guestName"),
                         questions = questions
@@ -196,29 +223,41 @@ object BluetoothDuelProtocol {
                     optionIndex = json.getInt("option"),
                     remainingSeconds = json.optInt("remSec", 0)
                 )
-                "STEAL_START" -> DuelPacket.StealStart(
+                "STEAL_BUZZER_OPEN" -> DuelPacket.StealBuzzerOpen(
                     questionIndex = json.getInt("qIndex"),
-                    stealerIsHost = json.getBoolean("stealerIsHost"),
-                    wrongOptionIndex = json.optInt("wrongOpt", -1)
+                    wrongPlayerIsHost = json.getBoolean("wrongIsHost"),
+                    wrongOptionIndex = json.optInt("wrongOpt", -1),
+                    hostScore = json.getInt("hostScore"),
+                    guestScore = json.getInt("guestScore")
+                )
+                "STEAL_BUZZER_PRESS" -> DuelPacket.StealBuzzerPress(
+                    questionIndex = json.getInt("qIndex")
+                )
+                "STEAL_LOCKED" -> DuelPacket.StealAnswerLocked(
+                    questionIndex = json.getInt("qIndex"),
+                    stealerIsHost = json.getBoolean("stealerIsHost")
                 )
                 "ROUND_RESULT" -> {
                     val wStr = json.getString("winner")
-                    val winnerIsHost = when (wStr) {
-                        "HOST" -> true
-                        "GUEST" -> false
-                        else -> null
-                    }
+                    val pStr = json.optString("penalized", "NONE")
                     DuelPacket.RoundResult(
                         questionIndex = json.getInt("qIndex"),
-                        pointWinnerIsHost = winnerIsHost,
+                        pointWinnerIsHost = when (wStr) {
+                            "HOST" -> true
+                            "GUEST" -> false
+                            else -> null
+                        },
+                        penalizedIsHost = when (pStr) {
+                            "HOST" -> true
+                            "GUEST" -> false
+                            else -> null
+                        },
                         selectedOptionIndex = json.getInt("selected"),
                         correctIndex = json.getInt("correct"),
                         hostScore = json.getInt("hostScore"),
                         guestScore = json.getInt("guestScore"),
-                        hostStreak = json.optInt("hostStreak", 0),
-                        guestStreak = json.optInt("guestStreak", 0),
-                        pointsAwarded = json.optInt("pts", 10),
-                        reference = json.optString("ref", "")
+                        explanation = json.optString("exp", ""),
+                        customMessage = json.optString("msg", "")
                     )
                 }
                 "ADVANCE" -> DuelPacket.AdvanceQuestion(json.getInt("nextIndex"))

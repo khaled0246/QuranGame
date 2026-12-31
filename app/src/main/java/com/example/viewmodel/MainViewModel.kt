@@ -4,22 +4,23 @@ import android.app.Application
 import android.bluetooth.BluetoothDevice
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.audio.SoundEffectsEngine
+import com.example.audio.SoundEvent
 import com.example.bluetooth.BluetoothConnectionState
 import com.example.bluetooth.BluetoothDuelManager
 import com.example.bluetooth.DuelPacket
-import com.example.data.QuizGenerator
-import com.example.data.SurahCatalog
+import com.example.data.IslamicQuestionRepository
 import com.example.data.local.AppDatabase
+import com.example.data.local.DomainStageProgressEntity
 import com.example.data.local.MatchHistoryEntity
 import com.example.data.local.QuizRepository
-import com.example.data.local.StageProgressEntity
+import com.example.model.DomainStageSummary
 import com.example.model.DuelPhase
 import com.example.model.GameMode
 import com.example.model.LifelineType
+import com.example.model.QuizDomain
 import com.example.model.QuizQuestion
-import com.example.model.QuizStage
-import com.example.model.RevelationType
-import com.example.ui.util.FeedbackHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,27 +32,34 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+private data class DomainStaticMeta(
+    val counts: Map<QuizDomain, Int> = emptyMap(),
+    val stageCounts: Map<QuizDomain, Int> = emptyMap(),
+    val stageTemplates: Map<QuizDomain, List<DomainStageSummary>> = emptyMap(),
+    val totalQuestions: Int = 0,
+    val totalStages: Int = 0
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = AppDatabase.getInstance(application)
     private val repository = QuizRepository(application, database.quizDao())
     val bluetoothManager = BluetoothDuelManager(application)
-    private val feedbackHelper = FeedbackHelper(application)
+    private val soundEngine = SoundEffectsEngine(application)
 
-    private val _encyclopediaQuery = MutableStateFlow("")
-    private val _encyclopediaFilter = MutableStateFlow(EncyclopediaFilter.ALL)
+    // Tracks played question IDs per domain in memory for duels & ALL_MIXED
+    private val usedIdsByDomain = mutableMapOf<QuizDomain, MutableSet<String>>()
+
+    private val _staticMeta = MutableStateFlow(DomainStaticMeta())
 
     private val _activeQuiz = MutableStateFlow<ActiveQuizState?>(null)
     val activeQuiz: StateFlow<ActiveQuizState?> = _activeQuiz.asStateFlow()
 
-    // Duel configuration selected by Host before starting a Bluetooth or Local 2P match
-    private val _duelConfigLevel = MutableStateFlow(1)
-    val duelConfigLevel: StateFlow<Int> = _duelConfigLevel.asStateFlow()
+    // Shared duel setup (Bluetooth & Same-device 2P)
+    private val _duelConfigDomain = MutableStateFlow(QuizDomain.ALL_MIXED)
+    val duelConfigDomain: StateFlow<QuizDomain> = _duelConfigDomain.asStateFlow()
 
-    private val _duelConfigStage = MutableStateFlow(1)
-    val duelConfigStage: StateFlow<Int> = _duelConfigStage.asStateFlow()
-
-    private val _duelConfigQuestionCount = MutableStateFlow(10)
+    private val _duelConfigQuestionCount = MutableStateFlow(15)
     val duelConfigQuestionCount: StateFlow<Int> = _duelConfigQuestionCount.asStateFlow()
 
     private val _navigateToDuelArena = MutableStateFlow(false)
@@ -62,141 +70,204 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var buzzOpenedAtMs: Long = 0L
 
     val homeState: StateFlow<HomeOverviewState> = combine(
+        repository.domainStatsFlow,
         repository.stageProgressFlow,
         repository.userSettingsFlow,
         repository.matchHistoryFlow,
-        _encyclopediaQuery,
-        _encyclopediaFilter
-    ) { progressList, settings, history, query, filter ->
-        val progressMap = progressList.associateBy { it.stageKey }
-        val stagesByLevel = buildStagesMap(progressMap, settings.unlockAllStages)
-        val totalStars = stagesByLevel.values.flatten().sumOf { it.starsEarned }
-        val completedCount = stagesByLevel.values.flatten().count { it.isCompleted }
-        val surahs = SurahCatalog.allSurahs.filter { surah ->
-            val matchesFilter = when (filter) {
-                EncyclopediaFilter.ALL -> true
-                EncyclopediaFilter.MAKKI -> surah.revelationType == RevelationType.MAKKI
-                EncyclopediaFilter.MADANI -> surah.revelationType == RevelationType.MADANI
-            }
-            val cleanQuery = query.trim()
-            val matchesQuery = cleanQuery.isEmpty() ||
-                surah.arabicName.contains(cleanQuery) ||
-                surah.themeSummary.contains(cleanQuery) ||
-                surah.number.toString() == cleanQuery
-            matchesFilter && matchesQuery
+        _staticMeta
+    ) { statsList, stageProgressList, settings, history, meta ->
+        val statsMap = statsList.associateBy { it.domainId }
+        val progressMap = stageProgressList.associateBy { it.stageKey }
+
+        val stagesByDomain = mutableMapOf<QuizDomain, List<DomainStageSummary>>()
+        val completedByDomain = mutableMapOf<QuizDomain, Int>()
+        val starsByDomain = mutableMapOf<QuizDomain, Int>()
+
+        QuizDomain.coreDomains.forEach { domain ->
+            val templates = meta.stageTemplates[domain].orEmpty()
+            val built = buildDomainStages(domain, templates, progressMap, settings.unlockAllStages)
+            stagesByDomain[domain] = built
+            completedByDomain[domain] = built.count { it.isCompleted }
+            starsByDomain[domain] = built.sumOf { it.starsEarned }
         }
+
         HomeOverviewState(
-            levels = QuizGenerator.levels,
-            stagesByLevel = stagesByLevel,
-            totalStars = totalStars,
-            completedStagesCount = completedCount,
+            domainCounts = meta.counts,
+            domainStageCounts = meta.stageCounts,
+            stagesByDomain = stagesByDomain,
+            completedStagesByDomain = completedByDomain,
+            earnedStarsByDomain = starsByDomain,
+            totalQuestionsCount = meta.totalQuestions,
+            totalStagesAll = meta.totalStages,
+            totalCompletedStagesAll = completedByDomain.values.sum(),
+            totalEarnedStarsAll = starsByDomain.values.sum(),
+            domainStatsById = statsMap,
+            totalRoundsPlayed = statsList.sumOf { it.roundsPlayed },
+            totalAnsweredAll = statsList.sumOf { it.totalAnswered },
+            totalCorrectAll = statsList.sumOf { it.totalCorrect },
             settings = settings,
-            matchHistory = history,
-            filteredSurahs = surahs,
-            encyclopediaQuery = query,
-            encyclopediaFilter = filter
+            matchHistory = history
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = HomeOverviewState(
-            stagesByLevel = buildStagesMap(emptyMap(), false),
-            filteredSurahs = SurahCatalog.allSurahs
-        )
+        initialValue = HomeOverviewState()
     )
 
     init {
-        viewModelScope.launch {
-            repository.ensureInitialStageUnlocked()
+        viewModelScope.launch(Dispatchers.Default) {
+            val counts = mutableMapOf<QuizDomain, Int>()
+            val stageCounts = mutableMapOf<QuizDomain, Int>()
+            val templates = mutableMapOf<QuizDomain, List<DomainStageSummary>>()
+            var totalQ = 0
+            var totalS = 0
+
+            QuizDomain.coreDomains.forEach { domain ->
+                val c = IslamicQuestionRepository.questionCountForDomain(domain)
+                val metaList = IslamicQuestionRepository.getStageMetadata(domain)
+                counts[domain] = c
+                stageCounts[domain] = metaList.size
+                templates[domain] = metaList
+                totalQ += c
+                totalS += metaList.size
+            }
+            counts[QuizDomain.ALL_MIXED] = totalQ
+            stageCounts[QuizDomain.ALL_MIXED] = totalS
+
+            _staticMeta.value = DomainStaticMeta(
+                counts = counts,
+                stageCounts = stageCounts,
+                stageTemplates = templates,
+                totalQuestions = totalQ,
+                totalStages = totalS
+            )
         }
         observeBluetoothPackets()
     }
 
-    private fun buildStagesMap(
-        progressMap: Map<String, StageProgressEntity>,
+    private fun buildDomainStages(
+        domain: QuizDomain,
+        templates: List<DomainStageSummary>,
+        progressMap: Map<String, DomainStageProgressEntity>,
         unlockAll: Boolean
-    ): Map<Int, List<QuizStage>> {
-        return QuizGenerator.levels.associate { level ->
-            val stages = (1..QuizGenerator.STAGES_PER_LEVEL).map { stageNum ->
-                val key = "${level.id}_${stageNum}"
-                val saved = progressMap[key]
-                val isFirstStage = (level.id == 1 && stageNum == 1)
-                QuizStage(
-                    levelId = level.id,
-                    stageNumber = stageNum,
-                    title = QuizGenerator.getStageTitle(stageNum),
-                    questionCount = QuizGenerator.QUESTIONS_PER_STAGE,
-                    starsEarned = saved?.starsEarned ?: 0,
-                    bestScore = saved?.bestScore ?: 0,
-                    isUnlocked = unlockAll || isFirstStage || (saved?.isUnlocked == true),
-                    isCompleted = saved?.isCompleted == true
-                )
+    ): List<DomainStageSummary> {
+        var highestCompleted = 0
+        templates.forEach { tpl ->
+            if (progressMap["${domain.id}_${tpl.stageNumber}"]?.isCompleted == true) {
+                if (tpl.stageNumber > highestCompleted) highestCompleted = tpl.stageNumber
             }
-            level.id to stages
+        }
+        return templates.map { tpl ->
+            val saved = progressMap["${domain.id}_${tpl.stageNumber}"]
+            val unlocked = unlockAll || tpl.stageNumber == 1 || tpl.stageNumber <= highestCompleted + 1 || (saved?.isCompleted == true)
+            tpl.copy(
+                starsEarned = saved?.starsEarned ?: 0,
+                bestCorrect = saved?.bestCorrect ?: 0,
+                isCompleted = saved?.isCompleted == true,
+                isUnlocked = unlocked
+            )
         }
     }
 
-    // ==================== Settings & Encyclopedia ====================
-    fun updateEncyclopediaQuery(query: String) {
-        _encyclopediaQuery.value = query
+    // ==================== Sound & Settings ====================
+    fun playTap() {
+        val s = homeState.value.settings
+        soundEngine.play(SoundEvent.TAP, s.soundEnabled, s.vibrationEnabled)
     }
 
-    fun updateEncyclopediaFilter(filter: EncyclopediaFilter) {
-        _encyclopediaFilter.value = filter
+    private fun playSound(event: SoundEvent) {
+        val s = homeState.value.settings
+        soundEngine.play(event, s.soundEnabled, s.vibrationEnabled)
     }
 
     fun updatePlayerName(name: String) = viewModelScope.launch {
         repository.updatePlayerName(name)
     }
 
+    fun updatePlayerTwoName(name: String) = viewModelScope.launch {
+        repository.updatePlayerTwoName(name)
+    }
+
     fun setSoundEnabled(enabled: Boolean) = viewModelScope.launch {
         repository.setSoundEnabled(enabled)
+        if (enabled) {
+            soundEngine.play(SoundEvent.TAP, soundEnabled = true, vibrationEnabled = homeState.value.settings.vibrationEnabled)
+        }
     }
 
     fun setVibrationEnabled(enabled: Boolean) = viewModelScope.launch {
         repository.setVibrationEnabled(enabled)
+        if (enabled) {
+            soundEngine.play(SoundEvent.TAP, soundEnabled = false, vibrationEnabled = true)
+        }
     }
 
     fun setDarkThemeEnabled(enabled: Boolean) = viewModelScope.launch {
+        playTap()
         repository.setDarkThemeEnabled(enabled)
     }
 
     fun setUnlockAllStages(enabled: Boolean) = viewModelScope.launch {
+        playTap()
         repository.setUnlockAllStages(enabled)
     }
 
     fun clearMatchHistory() = viewModelScope.launch {
+        playTap()
         repository.clearMatchHistory()
     }
 
-    fun setDuelConfigLevel(levelId: Int) {
-        _duelConfigLevel.value = levelId.coerceIn(1, QuizGenerator.TOTAL_LEVELS)
-    }
-
-    fun setDuelConfigStage(stageNum: Int) {
-        _duelConfigStage.value = stageNum.coerceIn(1, QuizGenerator.STAGES_PER_LEVEL)
+    fun setDuelConfigDomain(domain: QuizDomain) {
+        playTap()
+        _duelConfigDomain.value = domain
     }
 
     fun setDuelConfigQuestionCount(count: Int) {
-        _duelConfigQuestionCount.value = count.coerceIn(10, 20)
+        playTap()
+        _duelConfigQuestionCount.value = count.coerceIn(10, 30)
     }
 
     fun consumeDuelNavigation() {
         _navigateToDuelArena.value = false
     }
 
-    // ==================== Solo Mode ====================
-    fun startSoloQuiz(levelId: Int, stageNumber: Int) {
+    // ==================== Non-Repeating Randomized Round Builder (Duels & ALL_MIXED) ====================
+    private fun drawFreshRound(domain: QuizDomain, count: Int): List<QuizQuestion> {
+        val seen = usedIdsByDomain.getOrPut(domain) { mutableSetOf() }
+        val poolSize = IslamicQuestionRepository.questionCountForDomain(domain)
+        if (poolSize - seen.size < count) {
+            seen.clear()
+        }
+        val questions = IslamicQuestionRepository.generateProgressiveRound(
+            domain = domain,
+            count = count,
+            excludedIds = seen,
+            seed = System.nanoTime() xor System.currentTimeMillis()
+        )
+        questions.forEach { seen.add(it.id) }
+        return questions
+    }
+
+    // ==================== Solo Stage Mode (Sequential Stages covering 100% of every domain) ====================
+    fun startDomainStage(domain: QuizDomain, stageNumber: Int) {
+        if (domain == QuizDomain.ALL_MIXED) {
+            startSoloQuiz(domain, 15)
+            return
+        }
+        playTap()
         cancelTimers()
-        val questions = QuizGenerator.generateStageQuestions(levelId, stageNumber, QuizGenerator.QUESTIONS_PER_STAGE)
+        val questions = IslamicQuestionRepository.getQuestionsForStage(domain, stageNumber)
+        if (questions.isEmpty()) return
+        val totalStages = IslamicQuestionRepository.stageCountForDomain(domain)
         val settings = homeState.value.settings
         _activeQuiz.value = ActiveQuizState(
             mode = GameMode.SOLO,
-            levelId = levelId,
+            domain = domain,
             stageNumber = stageNumber,
+            totalStagesInDomain = totalStages,
             questions = questions,
             currentIndex = 0,
-            phase = DuelPhase.BUZZER_LOCKED, // Solo reveals options immediately
+            phase = DuelPhase.BUZZER_LOCKED,
             secondsRemaining = 20,
             maxSecondsForPhase = 20,
             playerOneName = settings.playerName,
@@ -204,7 +275,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeBuzzerPlayer = 1
         )
         startPhaseTimer(20) {
-            onSoloAnswerSelected(-1) // Time out
+            onSoloAnswerSelected(-1)
+        }
+    }
+
+    fun startSoloQuiz(domain: QuizDomain, questionCount: Int = 15) {
+        playTap()
+        cancelTimers()
+        val questions = drawFreshRound(domain, questionCount)
+        val settings = homeState.value.settings
+        _activeQuiz.value = ActiveQuizState(
+            mode = GameMode.SOLO,
+            domain = domain,
+            stageNumber = null,
+            totalStagesInDomain = 0,
+            questions = questions,
+            currentIndex = 0,
+            phase = DuelPhase.BUZZER_LOCKED,
+            secondsRemaining = 20,
+            maxSecondsForPhase = 20,
+            playerOneName = settings.playerName,
+            localIsPlayerOne = true,
+            activeBuzzerPlayer = 1
+        )
+        startPhaseTimer(20) {
+            onSoloAnswerSelected(-1)
         }
     }
 
@@ -213,10 +308,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (state.mode != GameMode.SOLO || state.phase != DuelPhase.BUZZER_LOCKED) return
         if (lifeline in state.usedLifelines) return
         val q = state.currentQuestion ?: return
+        playTap()
 
         when (lifeline) {
             LifelineType.FIFTY_FIFTY -> {
-                val wrongIndices = (q.options.indices)
+                val wrongIndices = q.options.indices
                     .filter { it != q.correctIndex && it !in state.disabledOptionIndices }
                     .shuffled()
                     .take(2)
@@ -231,7 +327,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _activeQuiz.update {
                     it?.copy(
                         usedLifelines = it.usedLifelines + lifeline,
-                        activeHintText = q.hint
+                        activeHintText = buildSmartHint(q)
                     )
                 }
             }
@@ -250,24 +346,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun buildSmartHint(q: QuizQuestion): String {
+        val answer = q.options.getOrNull(q.correctIndex).orEmpty()
+        val sanitized = if (answer.length >= 2) {
+            q.explanation.replace(answer, "•••")
+        } else {
+            q.explanation
+        }
+        return "تصنيف: ${q.categoryLabel} (${q.difficulty.arabicLabel}) — $sanitized"
+    }
+
     fun onSoloAnswerSelected(optionIndex: Int) {
         val state = _activeQuiz.value ?: return
         if (state.mode != GameMode.SOLO || state.phase != DuelPhase.BUZZER_LOCKED) return
         val q = state.currentQuestion ?: return
         cancelTimers()
 
-        val settings = homeState.value.settings
         val isCorrect = optionIndex == q.correctIndex
         val newStreak = if (isCorrect) state.playerOneStreak + 1 else 0
-        val points = if (isCorrect) 10 + (state.secondsRemaining / 4) + (newStreak.coerceAtMost(5) * 2) else 0
-        val newScore = state.playerOneScore + points
+        val newMaxStreak = maxOf(state.playerOneMaxStreak, newStreak)
+        val delta = if (isCorrect) 1 else 0
+        val newScore = state.playerOneScore + delta
         val newCorrect = state.playerOneCorrectCount + if (isCorrect) 1 else 0
 
-        if (isCorrect) {
-            feedbackHelper.playCorrect(settings.soundEnabled, settings.vibrationEnabled)
-        } else {
-            feedbackHelper.playWrong(settings.soundEnabled, settings.vibrationEnabled)
-        }
+        playSound(if (isCorrect) SoundEvent.CORRECT else SoundEvent.WRONG)
 
         _activeQuiz.update {
             it?.copy(
@@ -275,20 +377,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedOptionIndex = optionIndex,
                 playerOneScore = newScore,
                 playerOneStreak = newStreak,
+                playerOneMaxStreak = newMaxStreak,
                 playerOneCorrectCount = newCorrect,
                 lastRoundWinnerPlayer = if (isCorrect) 1 else null,
-                lastRoundMessage = if (isCorrect) {
-                    "أحسنت! +$points نقطة"
-                } else if (optionIndex == -1) {
-                    "انتهى الوقت! الإجابة الصحيحة موضحة بالأسفل"
-                } else {
-                    "إجابة غير موفقة! راجع الإجابة الصحيحة"
+                lastRoundMessage = when {
+                    isCorrect -> "إجابة صحيحة! (+1 نقطة)"
+                    optionIndex == -1 -> "انتهى الوقت! راجع الإجابة الصحيحة"
+                    else -> "إجابة غير صحيحة — راجع الإجابة الصحيحة"
                 }
             )
         }
 
         roundTransitionJob = viewModelScope.launch {
-            delay(1800)
+            delay(1750)
             advanceSoloOrFinish()
         }
     }
@@ -297,24 +398,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = _activeQuiz.value ?: return
         val nextIdx = state.currentIndex + 1
         if (nextIdx >= state.questions.size) {
-            _activeQuiz.update { it?.copy(phase = DuelPhase.MATCH_FINISHED, isFinished = true) }
+            val pct = if (state.questions.isNotEmpty()) {
+                (state.playerOneCorrectCount * 100) / state.questions.size
+            } else 0
+            val stars = when {
+                pct >= 90 -> 3
+                pct >= 70 -> 2
+                pct >= 50 -> 1
+                else -> 0
+            }
+            playSound(SoundEvent.VICTORY)
+            _activeQuiz.update {
+                it?.copy(
+                    phase = DuelPhase.MATCH_FINISHED,
+                    isFinished = true,
+                    earnedStars = stars
+                )
+            }
             viewModelScope.launch {
-                repository.recordSoloStageResult(
-                    levelId = state.levelId,
-                    stageNumber = state.stageNumber,
+                repository.recordSoloRoundResult(
+                    domain = state.domain,
+                    score = state.playerOneScore,
                     correctCount = state.playerOneCorrectCount,
                     totalQuestions = state.questions.size,
-                    score = state.playerOneScore
+                    maxStreak = state.playerOneMaxStreak
                 )
+                if (state.stageNumber != null) {
+                    repository.recordStageResult(
+                        domain = state.domain,
+                        stageNumber = state.stageNumber,
+                        correctCount = state.playerOneCorrectCount,
+                        totalQuestions = state.questions.size
+                    )
+                }
                 repository.saveMatchHistory(
                     MatchHistoryEntity(
-                        modeLabel = "فردي",
-                        levelId = state.levelId,
-                        stageNumber = state.stageNumber,
+                        modeLabel = if (state.stageNumber != null) "مرحلة ${state.stageNumber}" else "فردي",
+                        domainId = state.domain.id,
+                        domainTitle = state.domain.shortTitle,
                         playerOneName = state.playerOneName,
-                        playerTwoName = "تحدي المراحل",
+                        playerTwoName = state.domain.arabicTitle,
                         playerOneScore = state.playerOneScore,
-                        playerTwoScore = state.playerOneCorrectCount,
+                        playerTwoScore = state.questions.size,
                         totalQuestions = state.questions.size
                     )
                 )
@@ -337,22 +462,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ==================== Local Two-Player Buzzer Mode ====================
-    fun startLocalTwoPlayerDuel(levelId: Int, stageNumber: Int, questionCount: Int) {
+    // ==================== Same-Device Local Two-Player Buzzer Mode ====================
+    fun startLocalTwoPlayerDuel(
+        domain: QuizDomain = _duelConfigDomain.value,
+        questionCount: Int = _duelConfigQuestionCount.value
+    ) {
+        playTap()
         cancelTimers()
-        val questions = QuizGenerator.generateStageQuestions(levelId, stageNumber, questionCount)
-        val playerName = homeState.value.settings.playerName
+        val questions = drawFreshRound(domain, questionCount)
+        val settings = homeState.value.settings
         _activeQuiz.value = ActiveQuizState(
             mode = GameMode.LOCAL_TWO_PLAYER,
-            levelId = levelId,
-            stageNumber = stageNumber,
+            domain = domain,
             questions = questions,
             currentIndex = 0,
             phase = DuelPhase.BUZZER_OPEN,
             secondsRemaining = 15,
             maxSecondsForPhase = 15,
-            playerOneName = playerName,
-            playerTwoName = "اللاعب الثاني",
+            playerOneName = settings.playerName,
+            playerTwoName = settings.playerTwoDefaultName,
             localIsPlayerOne = true
         )
         openLocalBuzzerPhase()
@@ -361,13 +489,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun openLocalBuzzerPhase() {
         buzzOpenedAtMs = System.currentTimeMillis()
         startPhaseTimer(15) {
-            // Nobody buzzed in time
-            val q = _activeQuiz.value?.currentQuestion ?: return@startPhaseTimer
             _activeQuiz.update {
                 it?.copy(
                     phase = DuelPhase.ROUND_FEEDBACK,
                     lastRoundWinnerPlayer = null,
-                    lastRoundMessage = "انتهى وقت الجرس! المرجع: ${q.reference}"
+                    lastPenalizedPlayer = null,
+                    lastRoundMessage = "انتهى الوقت ولم يضغط أحد على الزر"
                 )
             }
             scheduleNextLocalDuelQuestion()
@@ -376,10 +503,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ==================== Bluetooth Two-Player Buzzer Mode ====================
     fun startBluetoothHosting() {
+        playTap()
         bluetoothManager.startHosting(homeState.value.settings.playerName)
     }
 
     fun connectBluetoothDevice(device: BluetoothDevice) {
+        playTap()
         bluetoothManager.connectToDevice(device, homeState.value.settings.playerName)
     }
 
@@ -388,17 +517,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             !bluetoothManager.isHost.value
         ) return
 
-        val levelId = _duelConfigLevel.value
-        val stageNum = _duelConfigStage.value
+        playTap()
+        val domain = _duelConfigDomain.value
         val qCount = _duelConfigQuestionCount.value
-        val questions = QuizGenerator.generateStageQuestions(levelId, stageNum, qCount)
+        val questions = drawFreshRound(domain, qCount)
         val hostName = homeState.value.settings.playerName
         val guestName = bluetoothManager.remotePlayerName.value
 
         bluetoothManager.sendPacket(
             DuelPacket.StartMatch(
-                levelId = levelId,
-                stageNumber = stageNum,
+                domainId = domain.id,
                 hostName = hostName,
                 guestName = guestName,
                 questions = questions
@@ -406,8 +534,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         initBluetoothMatchState(
-            levelId = levelId,
-            stageNumber = stageNum,
+            domain = domain,
             hostName = hostName,
             guestName = guestName,
             questions = questions,
@@ -417,8 +544,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun initBluetoothMatchState(
-        levelId: Int,
-        stageNumber: Int,
+        domain: QuizDomain,
         hostName: String,
         guestName: String,
         questions: List<QuizQuestion>,
@@ -427,8 +553,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         cancelTimers()
         _activeQuiz.value = ActiveQuizState(
             mode = GameMode.BLUETOOTH_DUEL,
-            levelId = levelId,
-            stageNumber = stageNumber,
+            domain = domain,
             questions = questions,
             currentIndex = 0,
             phase = DuelPhase.BUZZER_OPEN,
@@ -446,19 +571,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startPhaseTimer(15) {
             val state = _activeQuiz.value ?: return@startPhaseTimer
             if (state.mode == GameMode.BLUETOOTH_DUEL && state.localIsPlayerOne) {
-                // Host resolves no-buzz timeout
                 val q = state.currentQuestion ?: return@startPhaseTimer
                 val result = DuelPacket.RoundResult(
                     questionIndex = state.currentIndex,
                     pointWinnerIsHost = null,
+                    penalizedIsHost = null,
                     selectedOptionIndex = -1,
                     correctIndex = q.correctIndex,
                     hostScore = state.playerOneScore,
                     guestScore = state.playerTwoScore,
-                    hostStreak = 0,
-                    guestStreak = 0,
-                    pointsAwarded = 0,
-                    reference = q.reference
+                    explanation = q.explanation,
+                    customMessage = "انتهى الوقت ولم يضغط أحد على الزر"
                 )
                 bluetoothManager.sendPacket(result)
                 applyBluetoothRoundResult(result)
@@ -466,35 +589,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Triggered when a player presses the Buzzer button ("اضغط للإجابة أولاً!").
-     * playerNumber is 1 or 2 in LOCAL_TWO_PLAYER, or ignored (derived from localIsPlayerOne) in BLUETOOTH_DUEL.
-     */
+    // ==================== Buzzer & 5-Second Steal Handling ====================
     fun onBuzzerPressed(playerNumber: Int = 1) {
         val state = _activeQuiz.value ?: return
-        if (state.phase != DuelPhase.BUZZER_OPEN) return
-        val settings = homeState.value.settings
-        feedbackHelper.playBuzzerSoundAndHaptic(settings.soundEnabled, settings.vibrationEnabled)
+        when (state.phase) {
+            DuelPhase.BUZZER_OPEN -> handleInitialBuzzerPress(state, playerNumber)
+            DuelPhase.STEAL_BUZZER_OPEN -> handleStealBuzzerPress(state, playerNumber)
+            else -> Unit
+        }
+    }
 
+    private fun handleInitialBuzzerPress(state: ActiveQuizState, playerNumber: Int) {
         if (state.mode == GameMode.LOCAL_TWO_PLAYER) {
+            playSound(SoundEvent.BUZZER)
             cancelTimers()
             _activeQuiz.update {
                 it?.copy(
                     phase = DuelPhase.BUZZER_LOCKED,
                     activeBuzzerPlayer = playerNumber,
+                    lastPenalizedPlayer = null,
                     secondsRemaining = 10,
                     maxSecondsForPhase = 10
                 )
             }
-            startPhaseTimer(10) {
-                onDuelAnswerSelected(-1)
-            }
+            startPhaseTimer(10) { onDuelAnswerSelected(-1) }
             return
         }
 
         if (state.mode == GameMode.BLUETOOTH_DUEL) {
             if (state.localIsPlayerOne) {
-                // Host wins buzzer immediately and broadcasts lock to Guest
                 cancelTimers()
                 bluetoothManager.sendPacket(
                     DuelPacket.BuzzerLocked(
@@ -504,8 +627,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 applyBuzzerLocked(winnerIsHost = true)
             } else {
-                // Guest requests buzzer lock from Host referee
                 if (state.isWaitingBuzzerAck) return
+                playSound(SoundEvent.BUZZER)
                 val elapsed = System.currentTimeMillis() - buzzOpenedAtMs
                 _activeQuiz.update { it?.copy(isWaitingBuzzerAck = true) }
                 bluetoothManager.sendPacket(
@@ -518,14 +641,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun handleStealBuzzerPress(state: ActiveQuizState, playerNumber: Int) {
+        val penalized = state.lastPenalizedPlayer ?: return
+        val eligibleStealer = if (penalized == 1) 2 else 1
+
+        if (state.mode == GameMode.LOCAL_TWO_PLAYER) {
+            if (playerNumber != eligibleStealer) return
+            playSound(SoundEvent.BUZZER)
+            cancelTimers()
+            _activeQuiz.update {
+                it?.copy(
+                    phase = DuelPhase.STEAL_ANSWER_LOCKED,
+                    activeBuzzerPlayer = eligibleStealer,
+                    secondsRemaining = 8,
+                    maxSecondsForPhase = 8
+                )
+            }
+            startPhaseTimer(8) { onDuelAnswerSelected(-1) }
+            return
+        }
+
+        if (state.mode == GameMode.BLUETOOTH_DUEL) {
+            val localPlayer = if (state.localIsPlayerOne) 1 else 2
+            if (localPlayer != eligibleStealer) return
+
+            if (state.localIsPlayerOne) {
+                cancelTimers()
+                bluetoothManager.sendPacket(
+                    DuelPacket.StealAnswerLocked(
+                        questionIndex = state.currentIndex,
+                        stealerIsHost = true
+                    )
+                )
+                applyStealAnswerLocked(stealerIsHost = true)
+            } else {
+                if (state.isWaitingBuzzerAck) return
+                playSound(SoundEvent.BUZZER)
+                _activeQuiz.update { it?.copy(isWaitingBuzzerAck = true) }
+                bluetoothManager.sendPacket(
+                    DuelPacket.StealBuzzerPress(questionIndex = state.currentIndex)
+                )
+            }
+        }
+    }
+
     private fun applyBuzzerLocked(winnerIsHost: Boolean) {
         cancelTimers()
-        val settings = homeState.value.settings
-        feedbackHelper.playBuzzerSoundAndHaptic(settings.soundEnabled, settings.vibrationEnabled)
+        playSound(SoundEvent.BUZZER)
         _activeQuiz.update {
             it?.copy(
                 phase = DuelPhase.BUZZER_LOCKED,
                 activeBuzzerPlayer = if (winnerIsHost) 1 else 2,
+                lastPenalizedPlayer = null,
                 isWaitingBuzzerAck = false,
                 secondsRemaining = 10,
                 maxSecondsForPhase = 10
@@ -533,16 +700,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         startPhaseTimer(10) {
             val current = _activeQuiz.value ?: return@startPhaseTimer
-            // Host enforces answer timeout
             if (current.mode == GameMode.BLUETOOTH_DUEL && current.localIsPlayerOne) {
-                evaluateBluetoothAnswer(optionIndex = -1, remainingSec = 0)
+                evaluateBluetoothAnswer(optionIndex = -1)
             }
         }
     }
 
+    private fun applyStealBuzzerOpen(packet: DuelPacket.StealBuzzerOpen) {
+        cancelTimers()
+        playSound(SoundEvent.STEAL_ALERT)
+        val wrongPlayerNum = if (packet.wrongPlayerIsHost) 1 else 2
+        _activeQuiz.update { state ->
+            if (state == null) return@update null
+            val disabled = if (packet.wrongOptionIndex in 0..3) {
+                state.disabledOptionIndices + packet.wrongOptionIndex
+            } else state.disabledOptionIndices
+            state.copy(
+                phase = DuelPhase.STEAL_BUZZER_OPEN,
+                activeBuzzerPlayer = null,
+                lastPenalizedPlayer = wrongPlayerNum,
+                isWaitingBuzzerAck = false,
+                disabledOptionIndices = disabled,
+                selectedOptionIndex = null,
+                playerOneScore = packet.hostScore,
+                playerTwoScore = packet.guestScore,
+                playerOneStreak = if (wrongPlayerNum == 1) 0 else state.playerOneStreak,
+                playerTwoStreak = if (wrongPlayerNum == 2) 0 else state.playerTwoStreak,
+                secondsRemaining = 5,
+                maxSecondsForPhase = 5
+            )
+        }
+        startPhaseTimer(5) {
+            val cur = _activeQuiz.value ?: return@startPhaseTimer
+            if (cur.mode == GameMode.BLUETOOTH_DUEL && cur.localIsPlayerOne) {
+                val q = cur.currentQuestion ?: return@startPhaseTimer
+                val wrongName = if (cur.lastPenalizedPlayer == 1) cur.playerOneName else cur.playerTwoName
+                val result = DuelPacket.RoundResult(
+                    questionIndex = cur.currentIndex,
+                    pointWinnerIsHost = null,
+                    penalizedIsHost = cur.lastPenalizedPlayer == 1,
+                    selectedOptionIndex = -1,
+                    correctIndex = q.correctIndex,
+                    hostScore = cur.playerOneScore,
+                    guestScore = cur.playerTwoScore,
+                    explanation = q.explanation,
+                    customMessage = "خُصمت نقطة من $wrongName وانتهت فرصة الـ 5 ثوانٍ"
+                )
+                bluetoothManager.sendPacket(result)
+                applyBluetoothRoundResult(result)
+            }
+        }
+    }
+
+    private fun applyStealAnswerLocked(stealerIsHost: Boolean) {
+        cancelTimers()
+        playSound(SoundEvent.BUZZER)
+        _activeQuiz.update {
+            it?.copy(
+                phase = DuelPhase.STEAL_ANSWER_LOCKED,
+                activeBuzzerPlayer = if (stealerIsHost) 1 else 2,
+                isWaitingBuzzerAck = false,
+                secondsRemaining = 8,
+                maxSecondsForPhase = 8
+            )
+        }
+        startPhaseTimer(8) {
+            val cur = _activeQuiz.value ?: return@startPhaseTimer
+            if (cur.mode == GameMode.BLUETOOTH_DUEL && cur.localIsPlayerOne) {
+                evaluateBluetoothAnswer(optionIndex = -1)
+            }
+        }
+    }
+
+    // ==================== Duel Answer Evaluation (+1 / -1) ====================
     fun onDuelAnswerSelected(optionIndex: Int) {
         val state = _activeQuiz.value ?: return
-        if (state.phase != DuelPhase.BUZZER_LOCKED && state.phase != DuelPhase.STEAL_OPPORTUNITY) return
+        if (state.phase != DuelPhase.BUZZER_LOCKED && state.phase != DuelPhase.STEAL_ANSWER_LOCKED) return
         val activePlayer = state.activeBuzzerPlayer ?: return
 
         if (state.mode == GameMode.LOCAL_TWO_PLAYER) {
@@ -552,9 +785,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (state.mode == GameMode.BLUETOOTH_DUEL) {
             val localPlayerNum = if (state.localIsPlayerOne) 1 else 2
-            if (activePlayer != localPlayerNum) return // Only buzzer holder can answer
+            if (activePlayer != localPlayerNum) return
             if (state.localIsPlayerOne) {
-                evaluateBluetoothAnswer(optionIndex, state.secondsRemaining)
+                evaluateBluetoothAnswer(optionIndex)
             } else {
                 cancelTimers()
                 bluetoothManager.sendPacket(
@@ -572,15 +805,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = _activeQuiz.value ?: return
         val q = state.currentQuestion ?: return
         cancelTimers()
-        val settings = homeState.value.settings
         val isCorrect = optionIndex == q.correctIndex
 
         if (isCorrect) {
-            feedbackHelper.playCorrect(settings.soundEnabled, settings.vibrationEnabled)
-            val bonus = (state.secondsRemaining / 3)
-            val pts = 10 + bonus
-            val p1Score = if (activePlayer == 1) state.playerOneScore + pts else state.playerOneScore
-            val p2Score = if (activePlayer == 2) state.playerTwoScore + pts else state.playerTwoScore
+            playSound(SoundEvent.CORRECT)
+            val p1Score = if (activePlayer == 1) state.playerOneScore + 1 else state.playerOneScore
+            val p2Score = if (activePlayer == 2) state.playerTwoScore + 1 else state.playerTwoScore
             val p1Streak = if (activePlayer == 1) state.playerOneStreak + 1 else 0
             val p2Streak = if (activePlayer == 2) state.playerTwoStreak + 1 else 0
             val p1Correct = if (activePlayer == 1) state.playerOneCorrectCount + 1 else state.playerOneCorrectCount
@@ -598,39 +828,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     playerOneCorrectCount = p1Correct,
                     playerTwoCorrectCount = p2Correct,
                     lastRoundWinnerPlayer = activePlayer,
-                    lastRoundMessage = "أصاب $winnerName! (+$pts نقطة)"
+                    lastRoundMessage = "أصاب $winnerName! (+1 نقطة)"
                 )
             }
             scheduleNextLocalDuelQuestion()
         } else {
-            feedbackHelper.playWrong(settings.soundEnabled, settings.vibrationEnabled)
+            val p1Score = if (activePlayer == 1) state.playerOneScore - 1 else state.playerOneScore
+            val p2Score = if (activePlayer == 2) state.playerTwoScore - 1 else state.playerTwoScore
+            val wrongName = if (activePlayer == 1) state.playerOneName else state.playerTwoName
+
             if (state.phase == DuelPhase.BUZZER_LOCKED) {
-                // Give opponent steal chance!
-                val otherPlayer = if (activePlayer == 1) 2 else 1
+                playSound(SoundEvent.WRONG)
                 val updatedDisabled = if (optionIndex in q.options.indices) {
                     state.disabledOptionIndices + optionIndex
                 } else state.disabledOptionIndices
+
                 _activeQuiz.update {
                     it?.copy(
-                        phase = DuelPhase.STEAL_OPPORTUNITY,
-                        activeBuzzerPlayer = otherPlayer,
+                        phase = DuelPhase.STEAL_BUZZER_OPEN,
+                        activeBuzzerPlayer = null,
+                        lastPenalizedPlayer = activePlayer,
+                        playerOneScore = p1Score,
+                        playerTwoScore = p2Score,
+                        playerOneStreak = if (activePlayer == 1) 0 else it.playerOneStreak,
+                        playerTwoStreak = if (activePlayer == 2) 0 else it.playerTwoStreak,
                         disabledOptionIndices = updatedDisabled,
                         selectedOptionIndex = null,
-                        secondsRemaining = 7,
-                        maxSecondsForPhase = 7
+                        secondsRemaining = 5,
+                        maxSecondsForPhase = 5
                     )
                 }
-                startPhaseTimer(7) { onDuelAnswerSelected(-1) }
+                viewModelScope.launch {
+                    delay(260)
+                    if (_activeQuiz.value?.phase == DuelPhase.STEAL_BUZZER_OPEN) {
+                        playSound(SoundEvent.STEAL_ALERT)
+                    }
+                }
+                startPhaseTimer(5) {
+                    _activeQuiz.update {
+                        it?.copy(
+                            phase = DuelPhase.ROUND_FEEDBACK,
+                            lastRoundWinnerPlayer = null,
+                            lastRoundMessage = "خُصمت نقطة من $wrongName (-1) ولم يُضغط زر الفرصة"
+                        )
+                    }
+                    scheduleNextLocalDuelQuestion()
+                }
             } else {
-                // Both failed
+                playSound(SoundEvent.WRONG)
                 _activeQuiz.update {
                     it?.copy(
                         phase = DuelPhase.ROUND_FEEDBACK,
                         selectedOptionIndex = optionIndex,
+                        playerOneScore = p1Score,
+                        playerTwoScore = p2Score,
                         playerOneStreak = 0,
                         playerTwoStreak = 0,
                         lastRoundWinnerPlayer = null,
-                        lastRoundMessage = "لم يُصب أي لاعب! راجع الإجابة الصحيحة"
+                        lastRoundMessage = "خُصمت نقطة من $wrongName (-1) أيضًا! راجع الإجابة الصحيحة"
                     )
                 }
                 scheduleNextLocalDuelQuestion()
@@ -644,12 +899,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val state = _activeQuiz.value ?: return@launch
             val nextIdx = state.currentIndex + 1
             if (nextIdx >= state.questions.size) {
+                playSound(SoundEvent.VICTORY)
                 _activeQuiz.update { it?.copy(phase = DuelPhase.MATCH_FINISHED, isFinished = true) }
                 repository.saveMatchHistory(
                     MatchHistoryEntity(
-                        modeLabel = "ثنائي محلي",
-                        levelId = state.levelId,
-                        stageNumber = state.stageNumber,
+                        modeLabel = "ثنائي",
+                        domainId = state.domain.id,
+                        domainTitle = state.domain.shortTitle,
                         playerOneName = state.playerOneName,
                         playerTwoName = state.playerTwoName,
                         playerOneScore = state.playerOneScore,
@@ -663,6 +919,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         currentIndex = nextIdx,
                         phase = DuelPhase.BUZZER_OPEN,
                         activeBuzzerPlayer = null,
+                        lastPenalizedPlayer = null,
                         disabledOptionIndices = emptySet(),
                         selectedOptionIndex = null,
                         lastRoundWinnerPlayer = null,
@@ -676,8 +933,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Host-authoritative Bluetooth evaluation
-    private fun evaluateBluetoothAnswer(optionIndex: Int, remainingSec: Int) {
+    private fun evaluateBluetoothAnswer(optionIndex: Int) {
         val state = _activeQuiz.value ?: return
         if (!state.localIsPlayerOne) return
         val q = state.currentQuestion ?: return
@@ -686,76 +942,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val isCorrect = optionIndex == q.correctIndex
         if (isCorrect) {
-            val pts = 10 + (remainingSec / 3)
-            val p1Score = if (activePlayer == 1) state.playerOneScore + pts else state.playerOneScore
-            val p2Score = if (activePlayer == 2) state.playerTwoScore + pts else state.playerTwoScore
-            val p1Streak = if (activePlayer == 1) state.playerOneStreak + 1 else 0
-            val p2Streak = if (activePlayer == 2) state.playerTwoStreak + 1 else 0
+            val p1Score = if (activePlayer == 1) state.playerOneScore + 1 else state.playerOneScore
+            val p2Score = if (activePlayer == 2) state.playerTwoScore + 1 else state.playerTwoScore
+            val winnerName = if (activePlayer == 1) state.playerOneName else state.playerTwoName
             val packet = DuelPacket.RoundResult(
                 questionIndex = state.currentIndex,
                 pointWinnerIsHost = (activePlayer == 1),
+                penalizedIsHost = null,
                 selectedOptionIndex = optionIndex,
                 correctIndex = q.correctIndex,
                 hostScore = p1Score,
                 guestScore = p2Score,
-                hostStreak = p1Streak,
-                guestStreak = p2Streak,
-                pointsAwarded = pts,
-                reference = q.reference
+                explanation = q.explanation,
+                customMessage = "أصاب $winnerName! (+1 نقطة)"
             )
             bluetoothManager.sendPacket(packet)
             applyBluetoothRoundResult(packet)
-        } else if (state.phase == DuelPhase.BUZZER_LOCKED) {
-            // Transition to STEAL_OPPORTUNITY for the opponent
-            val stealerIsHost = (activePlayer == 2)
-            val stealPacket = DuelPacket.StealStart(
-                questionIndex = state.currentIndex,
-                stealerIsHost = stealerIsHost,
-                wrongOptionIndex = optionIndex
-            )
-            bluetoothManager.sendPacket(stealPacket)
-            applyStealStart(stealPacket)
         } else {
-            // Steal also failed
-            val packet = DuelPacket.RoundResult(
-                questionIndex = state.currentIndex,
-                pointWinnerIsHost = null,
-                selectedOptionIndex = optionIndex,
-                correctIndex = q.correctIndex,
-                hostScore = state.playerOneScore,
-                guestScore = state.playerTwoScore,
-                hostStreak = 0,
-                guestStreak = 0,
-                pointsAwarded = 0,
-                reference = q.reference
-            )
-            bluetoothManager.sendPacket(packet)
-            applyBluetoothRoundResult(packet)
-        }
-    }
+            val p1Score = if (activePlayer == 1) state.playerOneScore - 1 else state.playerOneScore
+            val p2Score = if (activePlayer == 2) state.playerTwoScore - 1 else state.playerTwoScore
 
-    private fun applyStealStart(packet: DuelPacket.StealStart) {
-        cancelTimers()
-        val settings = homeState.value.settings
-        feedbackHelper.playWrong(settings.soundEnabled, settings.vibrationEnabled)
-        _activeQuiz.update { state ->
-            if (state == null) return@update null
-            val disabled = if (packet.wrongOptionIndex in 0..3) {
-                state.disabledOptionIndices + packet.wrongOptionIndex
-            } else state.disabledOptionIndices
-            state.copy(
-                phase = DuelPhase.STEAL_OPPORTUNITY,
-                activeBuzzerPlayer = if (packet.stealerIsHost) 1 else 2,
-                disabledOptionIndices = disabled,
-                selectedOptionIndex = null,
-                secondsRemaining = 7,
-                maxSecondsForPhase = 7
-            )
-        }
-        startPhaseTimer(7) {
-            val cur = _activeQuiz.value ?: return@startPhaseTimer
-            if (cur.localIsPlayerOne) {
-                evaluateBluetoothAnswer(optionIndex = -1, remainingSec = 0)
+            if (state.phase == DuelPhase.BUZZER_LOCKED) {
+                val stealPacket = DuelPacket.StealBuzzerOpen(
+                    questionIndex = state.currentIndex,
+                    wrongPlayerIsHost = (activePlayer == 1),
+                    wrongOptionIndex = optionIndex,
+                    hostScore = p1Score,
+                    guestScore = p2Score
+                )
+                bluetoothManager.sendPacket(stealPacket)
+                applyStealBuzzerOpen(stealPacket)
+            } else {
+                val wrongName = if (activePlayer == 1) state.playerOneName else state.playerTwoName
+                val packet = DuelPacket.RoundResult(
+                    questionIndex = state.currentIndex,
+                    pointWinnerIsHost = null,
+                    penalizedIsHost = (activePlayer == 1),
+                    selectedOptionIndex = optionIndex,
+                    correctIndex = q.correctIndex,
+                    hostScore = p1Score,
+                    guestScore = p2Score,
+                    explanation = q.explanation,
+                    customMessage = "خُصمت نقطة من $wrongName (-1) أيضًا!"
+                )
+                bluetoothManager.sendPacket(packet)
+                applyBluetoothRoundResult(packet)
             }
         }
     }
@@ -763,23 +994,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun applyBluetoothRoundResult(packet: DuelPacket.RoundResult) {
         cancelTimers()
         val state = _activeQuiz.value ?: return
-        val settings = homeState.value.settings
         val winnerNum = when (packet.pointWinnerIsHost) {
+            true -> 1
+            false -> 2
+            null -> null
+        }
+        val penalizedNum = when (packet.penalizedIsHost) {
             true -> 1
             false -> 2
             null -> null
         }
         val localPlayerNum = if (state.localIsPlayerOne) 1 else 2
         if (winnerNum == localPlayerNum) {
-            feedbackHelper.playCorrect(settings.soundEnabled, settings.vibrationEnabled)
+            playSound(SoundEvent.CORRECT)
         } else {
-            feedbackHelper.playWrong(settings.soundEnabled, settings.vibrationEnabled)
-        }
-
-        val winnerName = when (winnerNum) {
-            1 -> state.playerOneName
-            2 -> state.playerTwoName
-            else -> null
+            playSound(SoundEvent.WRONG)
         }
 
         _activeQuiz.update {
@@ -788,16 +1017,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedOptionIndex = packet.selectedOptionIndex,
                 playerOneScore = packet.hostScore,
                 playerTwoScore = packet.guestScore,
-                playerOneStreak = packet.hostStreak,
-                playerTwoStreak = packet.guestStreak,
+                playerOneStreak = if (winnerNum == 1) it.playerOneStreak + 1 else 0,
+                playerTwoStreak = if (winnerNum == 2) it.playerTwoStreak + 1 else 0,
                 playerOneCorrectCount = it.playerOneCorrectCount + if (winnerNum == 1) 1 else 0,
                 playerTwoCorrectCount = it.playerTwoCorrectCount + if (winnerNum == 2) 1 else 0,
                 lastRoundWinnerPlayer = winnerNum,
-                lastRoundMessage = if (winnerName != null) {
-                    "نقطة لـ $winnerName! (+${packet.pointsAwarded} نقطة)"
-                } else {
-                    "لم يُحرز أحد النقطة — راجع الإجابة"
-                }
+                lastPenalizedPlayer = penalizedNum,
+                lastRoundMessage = packet.customMessage
             )
         }
 
@@ -825,6 +1051,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 currentIndex = nextIdx,
                 phase = DuelPhase.BUZZER_OPEN,
                 activeBuzzerPlayer = null,
+                lastPenalizedPlayer = null,
                 isWaitingBuzzerAck = false,
                 disabledOptionIndices = emptySet(),
                 selectedOptionIndex = null,
@@ -840,6 +1067,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun finishBluetoothMatch(hostScore: Int, guestScore: Int) {
         cancelTimers()
         val state = _activeQuiz.value ?: return
+        playSound(SoundEvent.VICTORY)
         _activeQuiz.update {
             it?.copy(
                 playerOneScore = hostScore,
@@ -852,8 +1080,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.saveMatchHistory(
                 MatchHistoryEntity(
                     modeLabel = "بلوتوث",
-                    levelId = state.levelId,
-                    stageNumber = state.stageNumber,
+                    domainId = state.domain.id,
+                    domainTitle = state.domain.shortTitle,
                     playerOneName = state.playerOneName,
                     playerTwoName = state.playerTwoName,
                     playerOneScore = hostScore,
@@ -869,9 +1097,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             bluetoothManager.incomingPackets.collect { packet ->
                 when (packet) {
                     is DuelPacket.StartMatch -> {
+                        val domain = QuizDomain.fromId(packet.domainId)
                         initBluetoothMatchState(
-                            levelId = packet.levelId,
-                            stageNumber = packet.stageNumber,
+                            domain = domain,
                             hostName = packet.hostName,
                             guestName = packet.guestName,
                             questions = packet.questions,
@@ -903,13 +1131,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     is DuelPacket.AnswerSubmit -> {
                         val cur = _activeQuiz.value ?: return@collect
                         if (cur.localIsPlayerOne && cur.currentIndex == packet.questionIndex) {
-                            evaluateBluetoothAnswer(packet.optionIndex, packet.remainingSeconds)
+                            evaluateBluetoothAnswer(packet.optionIndex)
                         }
                     }
-                    is DuelPacket.StealStart -> {
+                    is DuelPacket.StealBuzzerOpen -> {
                         val cur = _activeQuiz.value ?: return@collect
                         if (!cur.localIsPlayerOne && cur.currentIndex == packet.questionIndex) {
-                            applyStealStart(packet)
+                            applyStealBuzzerOpen(packet)
+                        }
+                    }
+                    is DuelPacket.StealBuzzerPress -> {
+                        val cur = _activeQuiz.value ?: return@collect
+                        if (cur.localIsPlayerOne &&
+                            cur.phase == DuelPhase.STEAL_BUZZER_OPEN &&
+                            cur.lastPenalizedPlayer == 1 &&
+                            cur.currentIndex == packet.questionIndex
+                        ) {
+                            bluetoothManager.sendPacket(
+                                DuelPacket.StealAnswerLocked(
+                                    questionIndex = cur.currentIndex,
+                                    stealerIsHost = false
+                                )
+                            )
+                            applyStealAnswerLocked(stealerIsHost = false)
+                        }
+                    }
+                    is DuelPacket.StealAnswerLocked -> {
+                        val cur = _activeQuiz.value ?: return@collect
+                        if (!cur.localIsPlayerOne && cur.currentIndex == packet.questionIndex) {
+                            applyStealAnswerLocked(stealerIsHost = packet.stealerIsHost)
                         }
                     }
                     is DuelPacket.RoundResult -> {
@@ -945,6 +1195,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             while (remaining > 0) {
                 delay(1000)
                 remaining--
+                if (remaining in 1..5) {
+                    playSound(SoundEvent.TICK)
+                }
                 _activeQuiz.update { it?.copy(secondsRemaining = remaining) }
             }
             onExpire()
@@ -952,6 +1205,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exitActiveQuiz() {
+        playTap()
         cancelTimers()
         if (_activeQuiz.value?.mode == GameMode.BLUETOOTH_DUEL) {
             bluetoothManager.sendPacket(DuelPacket.LeaveMatch)
@@ -970,6 +1224,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         cancelTimers()
         bluetoothManager.release()
-        feedbackHelper.release()
+        soundEngine.release()
     }
 }

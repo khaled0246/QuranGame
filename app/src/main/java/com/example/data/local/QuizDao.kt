@@ -8,22 +8,25 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface QuizDao {
-    @Query("SELECT * FROM stage_progress ORDER BY levelId ASC, stageNumber ASC")
-    fun observeAllStageProgress(): Flow<List<StageProgressEntity>>
+    @Query("SELECT * FROM domain_stats")
+    fun observeAllDomainStats(): Flow<List<DomainStatsEntity>>
 
-    @Query("SELECT * FROM stage_progress WHERE levelId = :levelId ORDER BY stageNumber ASC")
-    fun observeLevelProgress(levelId: Int): Flow<List<StageProgressEntity>>
-
-    @Query("SELECT * FROM stage_progress WHERE stageKey = :stageKey LIMIT 1")
-    suspend fun getStageProgress(stageKey: String): StageProgressEntity?
+    @Query("SELECT * FROM domain_stats WHERE domainId = :domainId LIMIT 1")
+    suspend fun getDomainStats(domainId: String): DomainStatsEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertStageProgress(progress: StageProgressEntity)
+    suspend fun upsertDomainStats(stats: DomainStatsEntity)
+
+    @Query("SELECT * FROM domain_stage_progress")
+    fun observeAllStageProgress(): Flow<List<DomainStageProgressEntity>>
+
+    @Query("SELECT * FROM domain_stage_progress WHERE stageKey = :stageKey LIMIT 1")
+    suspend fun getStageProgress(stageKey: String): DomainStageProgressEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertAllStageProgress(items: List<StageProgressEntity>)
+    suspend fun upsertStageProgress(progress: DomainStageProgressEntity)
 
-    @Query("SELECT * FROM match_history ORDER BY playedAtMillis DESC LIMIT 50")
+    @Query("SELECT * FROM match_history ORDER BY playedAtMillis DESC LIMIT 40")
     fun observeMatchHistory(): Flow<List<MatchHistoryEntity>>
 
     @Insert
